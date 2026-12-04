@@ -1,0 +1,9 @@
+# https://release-plz.dev/docs/config
+[workspace]
+# Read the current version from git tags; without this release-plz asks crates.io,
+# where `ip` is someone else's crate. With no tag yet it opens a PR for Cargo.toml's 0.1.0.
+git_only = true
+publish = false
+git_tag_name = "v{{ version }}"
+# Tag and create a GitHub Release only for a merged release PR, never for an ordinary push.
+release_always = false

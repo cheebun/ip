@@ -186,7 +186,7 @@ Small functions, no `unwrap()` outside tests and startup config, errors as `Opti
 - `release.yml` on push to `master`, one workflow so no PAT is needed (tags created with `GITHUB_TOKEN` do not trigger other workflows):
   1. `release-pr` job: release-plz opens/updates the release PR (version bump in `Cargo.toml`/`Cargo.lock` + `CHANGELOG.md`).
   2. `release` job: release-plz creates the tag and GitHub Release when a release PR was merged; exposes whether a release happened and its version.
-  3. Only if released: build all 6 platforms and push `ghcr.io/cheebun/ip:sha-<short>` → `scripts/smoke.sh` per platform against that digest → `docker buildx imagetools create` tags it `:X.Y.Z`.
+  3. Only if released: fmt/clippy/test on the tag → build each of the 6 platforms and push it untagged by digest → `scripts/smoke.sh` per platform against that digest → `docker buildx imagetools create` makes one manifest list tagged `:X.Y.Z` and `:sha-<short>`. No tag exists until every platform passed.
   No `latest`. Uses `GITHUB_TOKEN` with `contents: write`, `pull-requests: write`, `packages: write`; no other secrets. Repo setting "Allow GitHub Actions to create and approve pull requests" must be on. OCI labels include `org.opencontainers.image.source` and `licenses`.
 - The owner's release gate is merging the release PR.
 - Package visibility: public.

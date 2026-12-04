@@ -1,0 +1,191 @@
+name: release
+
+# Merging the release PR is the only release gate: release-plz.toml sets
+# release_always = false, so `release` tags only commits that came from a release PR.
+#
+# The release PR is opened with GITHUB_TOKEN, so ci.yml does not run on it and it shows
+# no checks. Accepted: the `test` job below re-runs fmt/clippy/test on the tagged commit
+# before any image is built or pushed.
+
+on:
+  push:
+    branches: [master]
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/cheebun/ip
+
+jobs:
+  release:
+    if: github.repository == 'cheebun/ip'
+    runs-on: ubuntu-latest
+    # No concurrency group here: a pending run would be cancelled by a newer push and the
+    # release of a merged release PR silently skipped (see release-plz quickstart docs).
+    permissions:
+      contents: write # create tag and GitHub Release
+      pull-requests: read # find the release PR associated with the pushed commit
+    outputs:
+      released: ${{ steps.release-plz.outputs.releases_created }}
+      version: ${{ fromJSON(steps.release-plz.outputs.releases)[0].version }}
+      tag: ${{ fromJSON(steps.release-plz.outputs.releases)[0].tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: release-plz
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The version becomes an image tag; refuse anything but one plain X.Y.Z release.
+      - if: steps.release-plz.outputs.releases_created == 'true'
+        env:
+          RELEASES: ${{ steps.release-plz.outputs.releases }}
+        run: jq -e 'length == 1 and (.[0].version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and .[0].tag == "v" + .[0].version' <<<"$RELEASES"
+
+  # Runs after `release` so it sees the new tag; in parallel it could reopen a PR for the
+  # version being released.
+  release-pr:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the release branch
+      pull-requests: write # open/update the release PR
+    concurrency:
+      group: release-pr-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  test:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      revision: ${{ steps.rev.outputs.revision }}
+    steps:
+      # release-plz may tag the last release-PR commit rather than the push head; build the tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - id: rev
+        run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  image:
+    needs: [release, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push by digest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - linux/amd64
+          - linux/arm64
+          - linux/arm/v7
+          - linux/riscv64
+          - linux/ppc64le
+          - linux/s390x
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: scope
+        run: echo "scope=${PLATFORM//\//-}" >> "$GITHUB_OUTPUT"
+        env:
+          PLATFORM: ${{ matrix.platform }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          # A plain image manifest (no attestation index) so smoke.sh inspects this platform.
+          provenance: false
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/cheebun/ip
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ needs.release.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.test.outputs.revision }}
+          # Read-only reuse of the cache ci.yml fills on master.
+          cache-from: type=gha,scope=${{ steps.scope.outputs.scope }}
+      - run: scripts/smoke.sh "$IMAGE@$DIGEST" "$PLATFORM"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+      - run: mkdir -p "$RUNNER_TEMP/digests" && touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ steps.scope.outputs.scope }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [release, test, image]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write # create the tagged manifest list
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Tags are created only now, after every platform passed smoke.sh. Never `latest`.
+      - working-directory: ${{ runner.temp }}/digests
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          REVISION: ${{ needs.test.outputs.revision }}
+        run: |
+          set -euo pipefail
+          digests=(*)
+          [[ ${#digests[@]} -eq 6 ]] || { echo "want 6 digests, got ${#digests[@]}" >&2; exit 1; }
+          docker buildx imagetools create \
+            -t "$IMAGE:$VERSION" -t "$IMAGE:sha-${REVISION::7}" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/cheebun/ip" \
+            --annotation "index:org.opencontainers.image.licenses=MIT" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.revision=$REVISION" \
+            "${digests[@]/#/$IMAGE@sha256:}"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          {
+            echo "### $IMAGE $VERSION"
+            echo
+            echo "- tags: \`$VERSION\`, \`sha-${REVISION::7}\`"
+            echo "- manifest list: \`$IMAGE@$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"

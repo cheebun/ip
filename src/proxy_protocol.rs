@@ -113,24 +113,26 @@ fn parse_v2(buf: &[u8]) -> Parsed {
     let addr_len = usize::from(u16::from_be_bytes([l0, l1]));
     let len = 16 + addr_len;
     let (version, command) = (ver_cmd >> 4, ver_cmd & 0x0F);
-    let (family, transport) = (fam >> 4, fam & 0x0F);
     if version != 2 || command > 1 || len > MAX_V2 {
         return Parsed::Invalid;
     }
-    // Families: 0 UNSPEC, 1 INET, 2 INET6, 3 UNIX. Transports: 0 UNSPEC, 1 STREAM, 2 DGRAM.
-    if family > 3 || transport > 2 || (transport == 0 && family != 0) {
-        return Parsed::Invalid;
-    }
     let is_proxy = command == 1;
-    if is_proxy && ((family == 1 && addr_len < 12) || (family == 2 && addr_len < 36)) {
+    // PROXY allows UNSPEC, TCP4, TCP6 and UNIX stream; LOCAL ignores the family (spec).
+    let min_addr_len = match (is_proxy, fam) {
+        (false, _) | (true, 0x00 | 0x31) => 0,
+        (true, 0x11) => 12,
+        (true, 0x21) => 36,
+        _ => return Parsed::Invalid,
+    };
+    if addr_len < min_addr_len {
         return Parsed::Invalid;
     }
     let Some(addrs) = buf.get(16..len) else {
         return Parsed::Incomplete;
     };
-    let source = match (is_proxy, family) {
-        (true, 1) => addrs.first_chunk::<4>().map(|a| IpAddr::from(*a)),
-        (true, 2) => addrs.first_chunk::<16>().map(|a| IpAddr::from(*a)),
+    let source = match (is_proxy, fam) {
+        (true, 0x11) => addrs.first_chunk::<4>().map(|a| IpAddr::from(*a)),
+        (true, 0x21) => addrs.first_chunk::<16>().map(|a| IpAddr::from(*a)),
         _ => None, // LOCAL, AF_UNSPEC, AF_UNIX: use the real peer
     };
     Parsed::Header { len, source }
@@ -498,14 +500,6 @@ mod tests {
     }
 
     #[test]
-    fn v2_udp6() {
-        assert_eq!(
-            parse(&v2(0x21, 0x22, &inet6_body())),
-            header(52, "2001:db8::1")
-        );
-    }
-
-    #[test]
     fn v2_tlvs_counted_in_len() {
         let mut body = inet6_body();
         body.extend([0x04, 0x00, 0x03, b'a', b'b', b'c']); // PP2_TYPE_NOOP
@@ -520,6 +514,8 @@ mod tests {
             (0x20, 0x00, vec![]),       // LOCAL, as HAProxy health checks send it
             (0x20, 0x11, inet_body()),  // LOCAL ignores addresses
             (0x20, 0x11, vec![]),       // LOCAL with no address block
+            (0x20, 0x41, vec![]),       // LOCAL ignores the family byte
+            (0x20, 0x22, vec![0; 3]),   // ... even DGRAM with a short block
             (0x21, 0x00, vec![]),       // PROXY + AF_UNSPEC
             (0x21, 0x00, vec![9; 5]),   // AF_UNSPEC with ignored bytes
             (0x21, 0x31, vec![0; 216]), // AF_UNIX
@@ -557,14 +553,19 @@ mod tests {
     #[test]
     fn v2_malformed() {
         for (ver_cmd, fam, body) in [
-            (0x11, 0x11, inet_body()), // version 1
-            (0x31, 0x11, inet_body()), // version 3
-            (0x22, 0x11, inet_body()), // command 2
-            (0x21, 0x11, vec![0; 11]), // INET too short
-            (0x21, 0x21, vec![0; 35]), // INET6 too short
-            (0x21, 0x41, inet_body()), // unknown family
-            (0x21, 0x13, inet_body()), // unknown transport
-            (0x21, 0x10, inet_body()), // UNSPEC transport with INET
+            (0x11, 0x11, inet_body()),  // version 1
+            (0x31, 0x11, inet_body()),  // version 3
+            (0x22, 0x11, inet_body()),  // command 2
+            (0x21, 0x11, vec![0; 11]),  // INET too short
+            (0x21, 0x21, vec![0; 35]),  // INET6 too short
+            (0x21, 0x41, inet_body()),  // unknown family
+            (0x21, 0x13, inet_body()),  // unknown transport
+            (0x21, 0x10, inet_body()),  // UNSPEC transport with INET
+            (0x21, 0x01, inet_body()),  // UNSPEC family with STREAM
+            (0x21, 0x02, inet_body()),  // UNSPEC family with DGRAM
+            (0x21, 0x12, inet_body()),  // UDP4
+            (0x21, 0x22, inet6_body()), // UDP6
+            (0x21, 0x32, vec![0; 216]), // UNIX DGRAM
         ] {
             assert_eq!(
                 parse(&v2(ver_cmd, fam, &body)),

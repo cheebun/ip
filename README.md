@@ -84,7 +84,7 @@ Why spoofing does not work: a client connecting directly is itself an untrusted 
 
 ## Behind a proxy
 
-The proxy must either append the client to `X-Forwarded-For`, set `X-Real-IP`, or send a PROXY protocol header. Its own address (as seen by the service) must be in `TRUSTED_PROXIES`. Addresses covered by `private` or `cloudflare` need nothing; anything else, such as a proxy reaching the service over a public address, must be added.
+The proxy must either append the client to `X-Forwarded-For` or send a PROXY protocol header (`X-Real-IP` is only safe if the proxy also strips any incoming `X-Forwarded-For`). Its own address (as seen by the service) must be in `TRUSTED_PROXIES`. Addresses covered by `private` or `cloudflare` need nothing; anything else, such as a proxy reaching the service over a public address, must be added.
 
 A proxy that itself sits behind another proxy must be told to keep the incoming `X-Forwarded-For` (Caddy `trusted_proxies`, Traefik `forwardedHeaders.trustedIPs`); otherwise the service only sees the front proxy's address. Cloudflare in front is the exception, thanks to `CF-Connecting-IP`.
 

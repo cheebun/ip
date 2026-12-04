@@ -118,9 +118,10 @@ HTTP:
 location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    # or, alone: proxy_set_header X-Real-IP $remote_addr;
 }
 ```
+
+Do not set only `X-Real-IP $remote_addr`: the client's own `X-Forwarded-For` would pass through and win over `X-Real-IP`, so the caller could pick the answer.
 
 <!-- https://nginx.org/en/docs/stream/ngx_stream_proxy_module.html#proxy_protocol -->
 TCP (stream) mode with PROXY protocol (`proxy_protocol v2;` needs nginx 1.31.4+):
@@ -214,6 +215,7 @@ Pingora's address must be in `TRUSTED_PROXIES`.
 ## Caveats
 
 - **Docker port publishing can hide the client.** With `-p`, the service may see a bridge or VM gateway address instead of the client (docker-proxy, IPv6 without ip6tables, Docker Desktop on macOS). No software can recover the client from that. Worse, gateway addresses are usually private and therefore trusted by default, so a direct client could then set its own `X-Forwarded-For`. For direct exposure use `--network host` or the bare binary.
+- **Default Cloudflare trust:** anyone who can send from Cloudflare addresses (Workers `fetch`/`connect()`, WARP egress) can set `X-Forwarded-For`, `CF-Connecting-IP` or a PROXY header and get any address back. Only that caller's own response is affected, but if the service is not behind Cloudflare, set `TRUSTED_PROXIES=private` (or your exact proxy CIDRs).
 - **Kubernetes:** if pod or node addresses are not covered by `private` (e.g. public IPv6 pod CIDRs), add them to `TRUSTED_PROXIES`, otherwise the ingress or node address is returned. Exposing the pod without an ingress through a Service that SNATs (`externalTrafficPolicy: Cluster`) has the same problem as Docker port publishing.
 - **Idle connections from trusted peers:** a connection from a trusted peer that sends nothing for 5 s is closed (the service waits for a possible PROXY header). Proxies that pre-open upstream connections and leave them idle will see them closed; connections reused after a request are not affected.
 - **Testing with `nc` on macOS:** it half-closes the connection when stdin ends, and the response is lost. Keep it open:

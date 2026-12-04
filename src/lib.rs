@@ -1,30 +1,49 @@
+pub mod client_ip;
 mod cloudflare;
 pub mod proxy_protocol;
 pub mod trust;
 
-use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::{
     Router,
-    extract::ConnectInfo,
-    http::header::{CACHE_CONTROL, CONTENT_TYPE},
+    extract::{ConnectInfo, State},
+    http::{
+        HeaderMap, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+    },
     response::IntoResponse,
     routing::get,
 };
 
-pub fn router() -> Router {
+use client_ip::Conn;
+use trust::Trust;
+
+pub fn router(trust: Trust) -> Router {
     Router::new()
-        .route("/", get(client_ip))
+        .route("/", get(root))
         .route("/healthz", get(|| async { "ok\n" }))
+        .with_state(Arc::new(trust))
 }
 
-// shortcut: TCP peer only, no proxy headers; Task 5 replaces this with full resolution.
-async fn client_ip(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> impl IntoResponse {
+async fn root(
+    State(trust): State<Arc<Trust>>,
+    ConnectInfo(conn): ConnectInfo<Conn>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let (status, body) = match client_ip::client_ip(&conn, &headers, &trust) {
+        Some(ip) => (StatusCode::OK, format!("{ip}\n")),
+        None => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "unable to determine client ip\n".to_owned(),
+        ),
+    };
     (
+        status,
         [
             (CONTENT_TYPE, "text/plain; charset=utf-8"),
             (CACHE_CONTROL, "no-store"),
         ],
-        format!("{}\n", peer.ip().to_canonical()),
+        body,
     )
 }

@@ -47,6 +47,10 @@ health=$(curl -fsS --max-time 5 "$base/healthz") || fail "/healthz not reachable
 ip=$(curl -fsS --max-time 5 "$base/")
 [[ $ip == 127.0.0.1 ]] || fail "/ body: '$ip', want '127.0.0.1'"
 
+# Loopback peer is trusted by default, so its X-Forwarded-For is honoured.
+fwd=$(curl -fsS --max-time 5 -H 'X-Forwarded-For: 203.0.113.9' "$base/")
+[[ $fwd == 203.0.113.9 ]] || fail "/ via XFF body: '$fwd', want '203.0.113.9'"
+
 user=$(docker image inspect -f '{{.Config.User}}' "$image")
 case $user in
   65532:65532 | 65532 | nonroot | nonroot:nonroot) ;;

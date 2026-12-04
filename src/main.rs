@@ -1,5 +1,6 @@
-use std::{net::SocketAddr, process::ExitCode};
+use std::{env, net::SocketAddr, process::ExitCode};
 
+use ip::{client_ip::Conn, trust::Trust};
 use tokio::{net::TcpListener, signal};
 
 #[tokio::main]
@@ -12,6 +13,18 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let trust = match env::var("TRUSTED_PROXIES") {
+        Ok(v) => Trust::parse(Some(&v)),
+        Err(env::VarError::NotPresent) => Trust::parse(None),
+        Err(e @ env::VarError::NotUnicode(_)) => Err(format!("invalid TRUSTED_PROXIES: {e}")),
+    };
+    let trust = match trust {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -19,9 +32,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    println!("listening on {addr}");
+    println!("listening on {addr}, trusting {}", trust.summary());
 
-    let app = ip::router().into_make_service_with_connect_info::<SocketAddr>();
+    let app = ip::router(trust).into_make_service_with_connect_info::<Conn>();
     if let Err(e) = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await

@@ -37,7 +37,7 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
   - Files: `src/trust.rs`, `src/cloudflare.rs`, `src/lib.rs`
   - Size: S · Depends on: 1
 
-- [ ] **Task 5: `client_ip` resolution and wiring**
+- [x] **Task 5: `client_ip` resolution and wiring** — done 2026-12-04
   - Description: Right-to-left walk exactly as SPEC "Client IP resolution"; router uses it via `ConnectInfo`; `None` → 500.
   - Acceptance: every unit case in SPEC Testing Strategy passes; router 500 path tested.
   - Verify: `cargo test`

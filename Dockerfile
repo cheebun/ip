@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
 
+# Base images are pinned by tag, not digest, on purpose: upstream security fixes flow in on rebuild.
+
 # Cross-compile on the build host instead of under QEMU; emulated rustc is far too slow.
 FROM --platform=$BUILDPLATFORM rust:1.100-slim-trixie AS build
 ARG TARGETPLATFORM

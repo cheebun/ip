@@ -18,7 +18,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::mpsc,
-    time::timeout,
+    time::{Instant, Sleep, sleep, timeout},
 };
 
 use crate::{client_ip::Conn, trust::Trust};
@@ -144,10 +144,15 @@ pub struct ProxyListener {
 }
 
 impl ProxyListener {
-    pub fn new(tcp: TcpListener, trust: Arc<Trust>, header_timeout: Duration) -> io::Result<Self> {
+    pub fn new(
+        tcp: TcpListener,
+        trust: Arc<Trust>,
+        header_timeout: Duration,
+        idle_timeout: Duration,
+    ) -> io::Result<Self> {
         let local = tcp.local_addr()?;
         let (tx, rx) = mpsc::channel(256);
-        tokio::spawn(accept_loop(tcp, tx, trust, header_timeout));
+        tokio::spawn(accept_loop(tcp, tx, trust, header_timeout, idle_timeout));
         Ok(ProxyListener { rx, local })
     }
 }
@@ -157,6 +162,7 @@ async fn accept_loop(
     tx: mpsc::Sender<(Stream, Conn)>,
     trust: Arc<Trust>,
     header_timeout: Duration,
+    idle_timeout: Duration,
 ) {
     loop {
         let accepted = tokio::select! {
@@ -182,11 +188,7 @@ async fn accept_loop(
         };
         let peer = addr.ip().to_canonical();
         if !trust.contains(peer) {
-            let plain = Stream {
-                head: Vec::new(),
-                pos: 0,
-                inner,
-            };
+            let plain = Stream::new(Vec::new(), 0, inner, idle_timeout);
             if tx
                 .send((
                     plain,
@@ -204,7 +206,9 @@ async fn accept_loop(
         }
         let tx = tx.clone();
         tokio::spawn(async move {
-            if let Ok(Some(ready)) = timeout(header_timeout, read_header(inner, peer)).await {
+            if let Ok(Some(ready)) =
+                timeout(header_timeout, read_header(inner, peer, idle_timeout)).await
+            {
                 let _ = tx.send(ready).await;
             }
         });
@@ -212,7 +216,11 @@ async fn accept_loop(
 }
 
 /// `None` → drop the connection (EOF, read error or invalid header).
-async fn read_header(mut inner: TcpStream, peer: IpAddr) -> Option<(Stream, Conn)> {
+async fn read_header(
+    mut inner: TcpStream,
+    peer: IpAddr,
+    idle_timeout: Duration,
+) -> Option<(Stream, Conn)> {
     // read, not peek: peek returns the same bytes immediately, so waiting for more would spin.
     let mut buf = vec![0; MAX_V2];
     let mut filled = 0;
@@ -230,11 +238,7 @@ async fn read_header(mut inner: TcpStream, peer: IpAddr) -> Option<(Stream, Conn
             Parsed::Invalid => return None,
         };
         buf.truncate(filled);
-        let stream = Stream {
-            head: buf,
-            pos,
-            inner,
-        };
+        let stream = Stream::new(buf, pos, inner, idle_timeout);
         return Some((stream, Conn { peer, proxied }));
     }
 }
@@ -265,11 +269,28 @@ impl Connected<IncomingStream<'_, ProxyListener>> for Conn {
     }
 }
 
-/// TCP stream that first replays bytes read past the PROXY header (`head[pos..]`).
+/// TCP stream that first replays bytes read past the PROXY header (`head[pos..]`) and fails
+/// reads with `TimedOut` once nothing has arrived for `idle` (hyper has no read timeout).
 pub struct Stream {
     head: Vec<u8>,
     pos: usize,
     inner: TcpStream,
+    idle: Duration,
+    deadline: Pin<Box<Sleep>>,
+}
+
+impl Stream {
+    fn new(head: Vec<u8>, pos: usize, inner: TcpStream, idle: Duration) -> Self {
+        // shortcut: a client dripping one byte per interval still holds a connection; upgrade to hyper's header_read_timeout via hyper-util (new dep, owner approval).
+        let deadline = Box::pin(sleep(idle));
+        Stream {
+            head,
+            pos,
+            inner,
+            idle,
+            deadline,
+        }
+    }
 }
 
 impl AsyncRead for Stream {
@@ -280,13 +301,25 @@ impl AsyncRead for Stream {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let rest = &this.head[this.pos..];
-        if rest.is_empty() {
-            return Pin::new(&mut this.inner).poll_read(cx, buf);
+        if !rest.is_empty() {
+            let n = rest.len().min(buf.remaining());
+            buf.put_slice(&rest[..n]);
+            this.pos += n;
+            return Poll::Ready(Ok(()));
         }
-        let n = rest.len().min(buf.remaining());
-        buf.put_slice(&rest[..n]);
-        this.pos += n;
-        Poll::Ready(Ok(()))
+        let before = buf.filled().len();
+        match Pin::new(&mut this.inner).poll_read(cx, buf) {
+            Poll::Pending => match this.deadline.as_mut().poll(cx) {
+                Poll::Ready(()) => Poll::Ready(Err(io::ErrorKind::TimedOut.into())),
+                Poll::Pending => Poll::Pending,
+            },
+            Poll::Ready(Ok(())) if buf.filled().len() > before => {
+                let next = Instant::now() + this.idle;
+                this.deadline.as_mut().reset(next);
+                Poll::Ready(Ok(()))
+            }
+            ready => ready,
+        }
     }
 }
 

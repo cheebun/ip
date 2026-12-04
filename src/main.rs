@@ -27,7 +27,12 @@ async fn main() -> ExitCode {
     };
     let trust = Arc::new(trust);
     let listener = match TcpListener::bind(addr).await {
-        Ok(l) => ProxyListener::new(l, trust.clone(), Duration::from_secs(5)),
+        Ok(l) => ProxyListener::new(
+            l,
+            trust.clone(),
+            Duration::from_secs(5),
+            Duration::from_secs(30),
+        ),
         Err(e) => Err(e),
     };
     let listener = match listener {

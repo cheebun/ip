@@ -13,6 +13,7 @@ use tokio::{
 };
 
 const HEADER_TIMEOUT: Duration = Duration::from_millis(300);
+const IDLE_TIMEOUT: Duration = Duration::from_millis(300);
 const GET: &[u8] = b"GET / HTTP/1.0\r\n\r\n";
 const V1: &[u8] = b"PROXY TCP4 203.0.113.7 127.0.0.1 1234 80\r\n";
 
@@ -27,7 +28,7 @@ async fn start(trust: Trust) -> SocketAddr {
     let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = tcp.local_addr().unwrap();
     let trust = Arc::new(trust);
-    let listener = ProxyListener::new(tcp, trust.clone(), HEADER_TIMEOUT).unwrap();
+    let listener = ProxyListener::new(tcp, trust.clone(), HEADER_TIMEOUT, IDLE_TIMEOUT).unwrap();
     let app = ip::router(trust).into_make_service_with_connect_info::<Conn>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     addr
@@ -192,6 +193,65 @@ async fn proxied_address_joins_forwarded_chain() {
         ]
         .concat();
         assert_eq!(body(addr, &[&req]).await, "203.0.113.7");
+    })
+    .await;
+}
+
+/// Sends a request head without the final CRLF and returns how long until the server closes.
+async fn half_sent_request_closed(trust: Trust) {
+    let addr = start(trust).await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n").await.unwrap();
+    let t = Instant::now();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out).await;
+    let elapsed = t.elapsed();
+    assert!(
+        elapsed >= IDLE_TIMEOUT - Duration::from_millis(50),
+        "{elapsed:?}"
+    );
+    assert!(
+        elapsed < IDLE_TIMEOUT + Duration::from_secs(1),
+        "{elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn half_sent_request_from_untrusted_peer_closed_after_idle_timeout() {
+    within(half_sent_request_closed(Trust::none())).await;
+}
+
+#[tokio::test]
+async fn half_sent_request_from_trusted_peer_closed_after_idle_timeout() {
+    within(half_sent_request_closed(trusted())).await;
+}
+
+#[tokio::test]
+async fn keep_alive_requests_reset_idle_timeout() {
+    within(async {
+        let addr = start(trusted()).await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        // Three gaps just under the idle timeout: together well over it.
+        for i in 0..3 {
+            if i > 0 {
+                sleep(IDLE_TIMEOUT * 2 / 3).await;
+            }
+            s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+                .await
+                .unwrap();
+            let mut out = Vec::new();
+            while !out.ends_with(b"127.0.0.1\n") {
+                let mut buf = [0u8; 512];
+                let n = s.read(&mut buf).await.unwrap();
+                assert!(
+                    n > 0,
+                    "request {i}: closed after {:?}",
+                    String::from_utf8_lossy(&out)
+                );
+                out.extend_from_slice(&buf[..n]);
+            }
+            assert!(out.starts_with(b"HTTP/1.1 200 "), "request {i}");
+        }
     })
     .await;
 }

@@ -1,0 +1,90 @@
+# Tasks: ip V1
+
+Plan: [tasks/plan.md](plan.md). Spec: [SPEC.md](../SPEC.md).
+All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/clippy/test`.
+
+## Phase 1: Skeleton, repo, cross-build on Actions (fail fast)
+
+- [x] **Task 1: Walking skeleton + CI (Rust checks)** — done 2026-12-04, commit 33643c1
+  - Description: Verify `rustc`, `cargo`, `gh auth status`; re-check axum/tokio latest. `git init`; Cargo project; `router()` in `lib.rs` serving `/`, `HEAD /`, `/healthz`, 404, 405 with client IP = TCP peer (canonicalised) for now; `main.rs` with `LISTEN_ADDR`, startup line, graceful shutdown. `ci.yml` job `rust`: fmt, clippy, test (actions pinned by verified SHA).
+  - Acceptance: `curl localhost:8080` → `127.0.0.1`; `curl -6 'http://[::1]:8080'` → `::1`; router tests pass.
+  - Verify: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+  - Files: `Cargo.toml`, `.gitignore`, `src/main.rs`, `src/lib.rs`, `tests/http.rs`, `.github/workflows/ci.yml`
+  - Size: M · Depends on: none
+
+- [ ] **Task 2: Rebuild history, create repo, first push** *(owner confirms the exact commands)*
+  - Description: Replace unpushed commit 33643c1 with `Initial commit` (.gitignore, MIT LICENSE, 3-line README) + `feat: init ip service` (everything else, Cargo `license = "MIT"`); then `gh repo create cheebun/ip --public --source . --remote origin --push`.
+  - Acceptance: `rust` CI job green on `master`.
+  - Verify: `gh run watch`
+  - Size: XS · Depends on: 1
+
+- [ ] **Task 3: Multi-platform Dockerfile + smoke on Actions**
+  - Description: `FROM --platform=$BUILDPLATFORM rust:1.100-slim-trixie` cross-builds `$TARGETPLATFORM` (target/linker table in SPEC); runtime `gcr.io/distroless/cc-debian13:nonroot`; confirm distroless `arm` = `linux/arm/v7`. `scripts/smoke.sh <image> <platform>`. `ci.yml` job `image`: matrix of 6 platforms, QEMU + buildx, `--load`, smoke, GHA cache.
+  - Acceptance: all 6 matrix jobs green; image runs as uid 65532.
+  - Verify: push → `gh run watch`
+  - Files: `Dockerfile`, `.dockerignore`, `scripts/smoke.sh`, `.github/workflows/ci.yml`
+  - Size: M · Depends on: 2
+
+### Checkpoint A
+- [ ] Skeleton builds and passes smoke on all 6 platforms on Actions; owner informed of any platform caveat
+
+## Phase 2: Client IP resolution (pushes keep CI running all 6 platforms)
+
+- [ ] **Task 4: Trust list**
+  - Description: CIDR/IP parsing and matching (hand-written), keywords `private` and `cloudflare`, `TRUSTED_PROXIES` parsing (unset → `private,cloudflare`; empty → none; invalid → startup error). Cloudflare ranges from `https://www.cloudflare.com/ips-v4` and `/ips-v6`, URL + date recorded.
+  - Acceptance: unit tests for `/0`, `/32`, `/128`, keywords, invalid input, no v4/v6 cross-match.
+  - Verify: `cargo test trust`
+  - Files: `src/trust.rs`, `src/cloudflare.rs`, `src/lib.rs`
+  - Size: S · Depends on: 1
+
+- [ ] **Task 5: `client_ip` resolution and wiring**
+  - Description: Right-to-left walk exactly as SPEC "Client IP resolution"; router uses it via `ConnectInfo`; `None` → 500.
+  - Acceptance: every unit case in SPEC Testing Strategy passes; router 500 path tested.
+  - Verify: `cargo test`
+  - Files: `src/client_ip.rs`, `src/lib.rs`, `src/main.rs`, `tests/http.rs`
+  - Size: M · Depends on: 4
+
+- [ ] **Task 6: PROXY protocol parsers**
+  - Description: Pure parsers for v1 (≤107 bytes) and v2 (≤4096 bytes; PROXY/LOCAL; INET/INET6/UNSPEC; skip TLVs) returning consumed length + optional source address.
+  - Acceptance: unit tests for valid, truncated, oversize, malformed inputs.
+  - Verify: `cargo test proxy_protocol`
+  - Files: `src/proxy_protocol.rs`
+  - Size: S · Depends on: 1
+
+- [ ] **Task 7: Channel-fed listener**
+  - Description: Check axum 0.8 `serve::Listener`/`Connected` signatures on docs.rs first. Accept loop → per-connection task: if peer trusted, peek (5 s timeout) for PROXY signature, consume header, set `proxied`; send `(stream, Conn)` over mpsc; `Listener::accept` receives. Wire into `main.rs`. Extend `smoke.sh` with a PROXY v1 case.
+  - Acceptance: real-socket tests from SPEC (v1/v2 trusted, untrusted rejected, plain HTTP from trusted, silent client doesn't block, timeout closes).
+  - Verify: `cargo test --test listener`; `printf 'PROXY TCP4 1.2.3.4 5.6.7.8 1 2\r\nGET / HTTP/1.0\r\n\r\n' | nc localhost 8080` → `1.2.3.4`
+  - Files: `src/proxy_protocol.rs`, `src/main.rs`, `src/lib.rs`, `tests/listener.rs`, `scripts/smoke.sh`
+  - Size: M · Depends on: 5, 6
+
+### Checkpoint B
+- [ ] CI green (Rust + 6-platform image) on `master`
+- [ ] Review with owner before release work
+
+## Phase 3: Release and docs
+
+- [ ] **Task 8: Release workflow (release-plz)**
+  - Description: Verify current release-plz action version/inputs/outputs and how it handles an unpublished crate (`publish = false`, git-tag based). `release.yml` per SPEC: release-pr job, release job, then (only if released) build 6 platforms, push `:sha-<short>` → smoke each platform by digest → `imagetools create :X.Y.Z`. Enable repo setting "Allow GitHub Actions to create and approve pull requests" (owner confirms the `gh api` call).
+  - Acceptance: workflow lints clean; reuses `smoke.sh`; pushing to `master` opens a release PR for `0.1.0`.
+  - Verify: `actionlint` if available; release PR appears on GitHub
+  - Files: `.github/workflows/release.yml`, `release-plz.toml`
+  - Size: S · Depends on: 3
+
+- [ ] **Task 9: README**
+  - Description: Expand the 3-line README: usage, `LISTEN_ADDR`, `TRUSTED_PROXIES`, one snippet each for Cloudflare, Envoy, nginx, Caddy, HAProxy (HTTP + PROXY), Traefik, Pingora; Docker caveats; cluster and Cloudflare notes. (MIT `LICENSE` already lands in the Initial commit.)
+  - Acceptance: SPEC Success Criterion 4 fully covered; snippets match implemented behaviour.
+  - Verify: manual review
+  - Files: `README.md`
+  - Size: S · Depends on: 7
+
+## Phase 4: Publish *(owner confirms the exact commands)*
+
+- [ ] **Task 10: Release v0.1.0**
+  - Description: Owner merges the release-plz PR; release-plz tags `v0.1.0`; image jobs run; owner flips package to public if needed.
+  - Acceptance: `ghcr.io/cheebun/ip:0.1.0` manifest list with 6 platforms; anonymous pull works for each; digest handed to owner.
+  - Verify: `docker buildx imagetools inspect ghcr.io/cheebun/ip:0.1.0` (logged out)
+  - Size: XS · Depends on: 8, 9, B
+
+### Checkpoint: Complete
+- [ ] All SPEC Success Criteria met

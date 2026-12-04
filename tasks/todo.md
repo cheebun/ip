@@ -71,7 +71,7 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
   - Files: `.github/workflows/release.yml`, `release-plz.toml`
   - Size: S · Depends on: 3
 
-- [ ] **Task 9: README**
+- [x] **Task 9: README** — done 2026-12-04 (a9557d9, 160a071, 2fae013)
   - Description: Expand the 3-line README: usage, `LISTEN_ADDR`, `TRUSTED_PROXIES`, one snippet each for Cloudflare, Envoy, nginx, Caddy, HAProxy (HTTP + PROXY), Traefik, Pingora; Docker caveats; cluster and Cloudflare notes. (MIT `LICENSE` already lands in the Initial commit.)
   - Acceptance: SPEC Success Criterion 4 fully covered; snippets match implemented behaviour.
   - Verify: manual review

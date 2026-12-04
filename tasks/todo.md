@@ -59,12 +59,12 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
   - Size: M · Depends on: 5, 6
 
 ### Checkpoint B
-- [ ] CI green (Rust + 6-platform image) on `master`
-- [ ] Review with owner before release work
+- [x] CI green (Rust + 6-platform image) on `master`
+- [x] Review with owner before release work (independent review; 2 medium DoS findings fixed)
 
 ## Phase 3: Release and docs
 
-- [ ] **Task 8: Release workflow (release-plz)**
+- [x] **Task 8: Release workflow (release-plz)** — done 2026-12-04 (b7dc68d)
   - Description: Verify current release-plz action version/inputs/outputs and how it handles an unpublished crate (`publish = false`, git-tag based). `release.yml` per SPEC: release-pr job, release job, then (only if released) build 6 platforms, push `:sha-<short>` → smoke each platform by digest → `imagetools create :X.Y.Z`. Enable repo setting "Allow GitHub Actions to create and approve pull requests" (owner confirms the `gh api` call).
   - Acceptance: workflow lints clean; reuses `smoke.sh`; pushing to `master` opens a release PR for `0.1.0`.
   - Verify: `actionlint` if available; release PR appears on GitHub
@@ -80,11 +80,11 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
 
 ## Phase 4: Publish *(owner confirms the exact commands)*
 
-- [ ] **Task 10: Release v0.1.0**
+- [x] **Task 10: Release v0.1.0** — done 2026-12-04, `ghcr.io/cheebun/ip@sha256:08f5b1ac324b1785ba197975a3ee7e88330114d9550053e3a3ec93fbebdac462`
   - Description: Owner merges the release-plz PR; release-plz tags `v0.1.0`; image jobs run; owner flips package to public if needed.
   - Acceptance: `ghcr.io/cheebun/ip:0.1.0` manifest list with 6 platforms; anonymous pull works for each; digest handed to owner.
   - Verify: `docker buildx imagetools inspect ghcr.io/cheebun/ip:0.1.0` (logged out)
   - Size: XS · Depends on: 8, 9, B
 
 ### Checkpoint: Complete
-- [ ] All SPEC Success Criteria met
+- [x] All SPEC Success Criteria met

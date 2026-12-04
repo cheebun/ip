@@ -51,7 +51,7 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
   - Files: `src/proxy_protocol.rs`
   - Size: S · Depends on: 1
 
-- [ ] **Task 7: Channel-fed listener**
+- [x] **Task 7: Channel-fed listener**
   - Description: Check axum 0.8 `serve::Listener`/`Connected` signatures on docs.rs first. Accept loop → per-connection task: if peer trusted, peek (5 s timeout) for PROXY signature, consume header, set `proxied`; send `(stream, Conn)` over mpsc; `Listener::accept` receives. Wire into `main.rs`. Extend `smoke.sh` with a PROXY v1 case.
   - Acceptance: real-socket tests from SPEC (v1/v2 trusted, untrusted rejected, plain HTTP from trusted, silent client doesn't block, timeout closes).
   - Verify: `cargo test --test listener`; `printf 'PROXY TCP4 1.2.3.4 5.6.7.8 1 2\r\nGET / HTTP/1.0\r\n\r\n' | nc localhost 8080` → `1.2.3.4`

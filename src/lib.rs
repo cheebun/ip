@@ -19,11 +19,12 @@ use axum::{
 use client_ip::Conn;
 use trust::Trust;
 
-pub fn router(trust: Trust) -> Router {
+/// Accepts `Trust` or the `Arc<Trust>` shared with `ProxyListener`.
+pub fn router(trust: impl Into<Arc<Trust>>) -> Router {
     Router::new()
         .route("/", get(root))
         .route("/healthz", get(|| async { "ok\n" }))
-        .with_state(Arc::new(trust))
+        .with_state(trust.into())
 }
 
 async fn root(

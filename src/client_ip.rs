@@ -1,11 +1,6 @@
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
-use axum::{
-    extract::connect_info::Connected,
-    http::{HeaderMap, HeaderValue},
-    serve::IncomingStream,
-};
-use tokio::net::TcpListener;
+use axum::http::{HeaderMap, HeaderValue};
 
 use crate::trust::Trust;
 
@@ -14,15 +9,6 @@ use crate::trust::Trust;
 pub struct Conn {
     pub peer: IpAddr,
     pub proxied: Option<IpAddr>,
-}
-
-impl Connected<IncomingStream<'_, TcpListener>> for Conn {
-    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
-        Conn {
-            peer: stream.remote_addr().ip(),
-            proxied: None,
-        }
-    }
 }
 
 /// Walks the hops right to left as specified in SPEC "Client IP resolution"; `None` → 500.

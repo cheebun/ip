@@ -1,7 +1,27 @@
-//! PROXY protocol v1/v2 header parsing (pure, no I/O).
+//! PROXY protocol v1/v2 header parsing (pure, no I/O) and the listener that applies it.
 //! Byte layouts follow https://www.haproxy.org/download/3.0/doc/proxy-protocol.txt
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use axum::{
+    extract::connect_info::Connected,
+    serve::{IncomingStream, Listener},
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+    time::timeout,
+};
+
+use crate::{client_ip::Conn, trust::Trust};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parsed {
@@ -114,6 +134,190 @@ fn parse_v2(buf: &[u8]) -> Parsed {
         _ => None, // LOCAL, AF_UNSPEC, AF_UNIX: use the real peer
     };
     Parsed::Header { len, source }
+}
+
+/// `axum::serve::Listener` fed by a channel, so PROXY detection on one connection never
+/// blocks accepting the next one (see SPEC "PROXY protocol").
+pub struct ProxyListener {
+    rx: mpsc::Receiver<(Stream, Conn)>,
+    local: SocketAddr,
+}
+
+impl ProxyListener {
+    pub fn new(tcp: TcpListener, trust: Arc<Trust>, header_timeout: Duration) -> io::Result<Self> {
+        let local = tcp.local_addr()?;
+        let (tx, rx) = mpsc::channel(256);
+        tokio::spawn(accept_loop(tcp, tx, trust, header_timeout));
+        Ok(ProxyListener { rx, local })
+    }
+}
+
+async fn accept_loop(
+    tcp: TcpListener,
+    tx: mpsc::Sender<(Stream, Conn)>,
+    trust: Arc<Trust>,
+    header_timeout: Duration,
+) {
+    loop {
+        let accepted = tokio::select! {
+            r = tcp.accept() => r,
+            () = tx.closed() => return, // server gone: release the socket
+        };
+        let (inner, addr) = match accepted {
+            Ok(a) => a,
+            Err(e) => {
+                // Mirrors axum's TcpListener: per-connection errors are skipped, anything
+                // else (e.g. EMFILE) is logged and retried after 1 s to avoid spinning.
+                if !matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::ConnectionReset
+                ) {
+                    eprintln!("accept error: {e}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                continue;
+            }
+        };
+        let peer = addr.ip().to_canonical();
+        if !trust.contains(peer) {
+            let plain = Stream {
+                head: Vec::new(),
+                pos: 0,
+                inner,
+            };
+            if tx
+                .send((
+                    plain,
+                    Conn {
+                        peer,
+                        proxied: None,
+                    },
+                ))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            continue;
+        }
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            if let Ok(Some(ready)) = timeout(header_timeout, read_header(inner, peer)).await {
+                let _ = tx.send(ready).await;
+            }
+        });
+    }
+}
+
+/// `None` → drop the connection (EOF, read error or invalid header).
+async fn read_header(mut inner: TcpStream, peer: IpAddr) -> Option<(Stream, Conn)> {
+    // read, not peek: peek returns the same bytes immediately, so waiting for more would spin.
+    let mut buf = vec![0; MAX_V2];
+    let mut filled = 0;
+    loop {
+        // An `Incomplete` parse is always shorter than MAX_V2, so this slice is never empty.
+        let n = inner.read(&mut buf[filled..]).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        filled += n;
+        let (pos, proxied) = match parse(&buf[..filled]) {
+            Parsed::Incomplete => continue,
+            Parsed::NotProxy => (0, None),
+            Parsed::Header { len, source } => (len, source.map(|ip| ip.to_canonical())),
+            Parsed::Invalid => return None,
+        };
+        buf.truncate(filled);
+        let stream = Stream {
+            head: buf,
+            pos,
+            inner,
+        };
+        return Some((stream, Conn { peer, proxied }));
+    }
+}
+
+impl Listener for ProxyListener {
+    type Io = Stream;
+    type Addr = Conn;
+
+    async fn accept(&mut self) -> (Stream, Conn) {
+        match self.rx.recv().await {
+            Some(ready) => ready,
+            // accept must not fail; the sender only goes away with the receiver.
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<Conn> {
+        Ok(Conn {
+            peer: self.local.ip(),
+            proxied: None,
+        })
+    }
+}
+
+impl Connected<IncomingStream<'_, ProxyListener>> for Conn {
+    fn connect_info(stream: IncomingStream<'_, ProxyListener>) -> Self {
+        *stream.remote_addr()
+    }
+}
+
+/// TCP stream that first replays bytes read past the PROXY header (`head[pos..]`).
+pub struct Stream {
+    head: Vec<u8>,
+    pos: usize,
+    inner: TcpStream,
+}
+
+impl AsyncRead for Stream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let rest = &this.head[this.pos..];
+        if rest.is_empty() {
+            return Pin::new(&mut this.inner).poll_read(cx, buf);
+        }
+        let n = rest.len().min(buf.remaining());
+        buf.put_slice(&rest[..n]);
+        this.pos += n;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Stream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
 }
 
 #[cfg(test)]

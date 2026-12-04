@@ -9,7 +9,7 @@ description = "Returns the caller's public IP address as plain text"
 
 [dependencies]
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -51,6 +51,14 @@ ip=$(curl -fsS --max-time 5 "$base/")
 fwd=$(curl -fsS --max-time 5 -H 'X-Forwarded-For: 203.0.113.9' "$base/")
 [[ $fwd == 203.0.113.9 ]] || fail "/ via XFF body: '$fwd', want '203.0.113.9'"
 
+# Loopback is trusted, so a PROXY v1 header sets the client. The body is the last line.
+exec 3<>"/dev/tcp/127.0.0.1/$port"
+printf 'PROXY TCP4 203.0.113.8 127.0.0.1 1234 %s\r\nGET / HTTP/1.0\r\n\r\n' "$port" >&3
+proxied=
+while IFS= read -r -t 5 line <&3; do proxied=$line; done
+exec 3<&-
+[[ $proxied == 203.0.113.8 ]] || fail "/ via PROXY v1 body: '$proxied', want '203.0.113.8'"
+
 user=$(docker image inspect -f '{{.Config.User}}' "$image")
 case $user in
   65532:65532 | 65532 | nonroot | nonroot:nonroot) ;;

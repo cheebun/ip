@@ -1,6 +1,6 @@
-use std::{env, net::SocketAddr, process::ExitCode};
+use std::{env, net::SocketAddr, process::ExitCode, sync::Arc, time::Duration};
 
-use ip::{client_ip::Conn, trust::Trust};
+use ip::{client_ip::Conn, proxy_protocol::ProxyListener, trust::Trust};
 use tokio::{net::TcpListener, signal};
 
 #[tokio::main]
@@ -25,7 +25,12 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let trust = Arc::new(trust);
     let listener = match TcpListener::bind(addr).await {
+        Ok(l) => ProxyListener::new(l, trust.clone(), Duration::from_secs(5)),
+        Err(e) => Err(e),
+    };
+    let listener = match listener {
         Ok(l) => l,
         Err(e) => {
             eprintln!("cannot bind {addr}: {e}");

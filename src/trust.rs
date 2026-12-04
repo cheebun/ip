@@ -93,6 +93,10 @@ impl Trust {
                 let mask = u32::MAX.checked_shl(32 - len).unwrap_or(0);
                 self.v4.push((u32::from(a) & mask, mask));
             }
+            // Lookups canonicalise mapped addresses to v4, so a mapped entry could never match.
+            IpAddr::V6(a) if a.to_ipv4_mapped().is_some() => {
+                return Err(format!("{} (use the IPv4 form)", bad()));
+            }
             IpAddr::V6(a) => {
                 let len = len.unwrap_or(128);
                 if len > 128 {
@@ -252,7 +256,21 @@ mod tests {
         // ::a01:203 has the same low 32 bits as 10.1.2.3 but is not v4-mapped.
         assert!(!t("10.0.0.0/8").contains(ip("::a01:203")));
         assert!(!t("::/96").contains(ip("10.1.2.3")));
-        assert!(!t("::ffff:0:0/96").contains(ip("10.1.2.3")));
+        assert!(!t("::/0").contains(ip("10.1.2.3")));
+    }
+
+    #[test]
+    fn mapped_entries_rejected() {
+        for bad in ["::ffff:10.0.0.1", "::ffff:10.0.0.0/104", "::ffff:0:0/96"] {
+            assert_eq!(
+                Trust::parse(Some(bad)).err().as_deref(),
+                Some(
+                    format!("invalid TRUSTED_PROXIES entry: {bad:?} (use the IPv4 form)").as_str()
+                ),
+            );
+        }
+        // Covers the mapped range but is not itself a mapped address.
+        assert!(Trust::parse(Some("::/0")).is_ok());
     }
 
     #[test]

@@ -18,7 +18,7 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
   - Verify: `gh run watch`
   - Size: XS · Depends on: 1
 
-- [ ] **Task 3: Multi-platform Dockerfile + smoke on Actions**
+- [x] **Task 3: Multi-platform Dockerfile + smoke on Actions** — done 2026-12-04, ee503e0, all 6 platforms green first try
   - Description: `FROM --platform=$BUILDPLATFORM rust:1.100-slim-trixie` cross-builds `$TARGETPLATFORM` (target/linker table in SPEC); runtime `gcr.io/distroless/cc-debian13:nonroot`; confirm distroless `arm` = `linux/arm/v7`. `scripts/smoke.sh <image> <platform>`. `ci.yml` job `image`: matrix of 6 platforms, QEMU + buildx, `--load`, smoke, GHA cache.
   - Acceptance: all 6 matrix jobs green; image runs as uid 65532.
   - Verify: push → `gh run watch`
@@ -30,7 +30,7 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
 
 ## Phase 2: Client IP resolution (pushes keep CI running all 6 platforms)
 
-- [ ] **Task 4: Trust list**
+- [x] **Task 4: Trust list** — done 2026-12-04 (394e6fb + 739a15e on task4-trust)
   - Description: CIDR/IP parsing and matching (hand-written), keywords `private` and `cloudflare`, `TRUSTED_PROXIES` parsing (unset → `private,cloudflare`; empty → none; invalid → startup error). Cloudflare ranges from `https://www.cloudflare.com/ips-v4` and `/ips-v6`, URL + date recorded.
   - Acceptance: unit tests for `/0`, `/32`, `/128`, keywords, invalid input, no v4/v6 cross-match.
   - Verify: `cargo test trust`
@@ -44,7 +44,7 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
   - Files: `src/client_ip.rs`, `src/lib.rs`, `src/main.rs`, `tests/http.rs`
   - Size: M · Depends on: 4
 
-- [ ] **Task 6: PROXY protocol parsers**
+- [x] **Task 6: PROXY protocol parsers** — done 2026-12-04 (8f4346c on task6-proxy)
   - Description: Pure parsers for v1 (≤107 bytes) and v2 (≤4096 bytes; PROXY/LOCAL; INET/INET6/UNSPEC; skip TLVs) returning consumed length + optional source address.
   - Acceptance: unit tests for valid, truncated, oversize, malformed inputs.
   - Verify: `cargo test proxy_protocol`

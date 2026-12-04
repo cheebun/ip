@@ -35,7 +35,7 @@ Topologies that must work with the same binary:
 | `GET /` or `HEAD /` | `200`, body `<ip>\n`, `Content-Type: text/plain; charset=utf-8`, `Cache-Control: no-store` |
 | `GET /healthz` | `200`, body `ok\n` |
 | Any other path | `404` |
-| Any other method on `/` | `405` |
+| Any other method on `/` or `/healthz` | `405` |
 | Client IP cannot be determined | `500`, body `unable to determine client ip\n` (raw header text is never echoed) |
 
 No redirect from HTTP to HTTPS (plain `curl host` defaults to HTTP).
@@ -62,6 +62,8 @@ chain exhausted (every hop trusted):
   return last
 ```
 
+- "Cloudflare ranges" in the last step are the compiled-in ranges, checked regardless of `TRUSTED_PROXIES` (the hop already had to be trusted to get there).
+
 - Entries are trimmed; `ip:port` and `[ipv6]:port` forms are accepted (the port is dropped). Anything else, including `unknown`, does not parse.
 - Entries left of the client are never parsed or used. A spoofed `X-Forwarded-For: 1.2.3.4` from an untrusted client is ignored because the walk stops at that client.
 - A trusted hop is only returned when the whole chain is trusted (e.g. a LAN client connecting directly).
@@ -80,13 +82,15 @@ Unset → `private,cloudflare`. Empty string → trust nothing (peer is always t
 
 - Accepted only from a trusted peer. Detection by peeking the first bytes: v1 `PROXY ` or the 12-byte v2 signature. A connection from a trusted peer without the signature is served as plain HTTP. An untrusted peer sending a PROXY header gets it parsed as HTTP, i.e. `400`.
 - v1: header ≤ 107 bytes including CRLF. v2: total header ≤ 4096 bytes, else close. `LOCAL` command and `UNKNOWN`/`AF_UNSPEC` families → no `proxied` address (peer is used).
-- Header must arrive within 5 s, else close.
+- v2 family/transport byte: with command `PROXY` only `0x00` (UNSPEC), `0x11` (TCP over IPv4), `0x21` (TCP over IPv6) and `0x31` (UNIX stream) are accepted; UNSPEC and UNIX give no `proxied` address; anything else (including DGRAM) → close. With command `LOCAL` the family byte is ignored (as the spec requires).
+- The first bytes of every connection from a trusted peer must arrive within 5 s, plain HTTP included (detection waits for them), else close.
 - Detection and parsing run in a per-connection task, so a slow or silent client never blocks accepting other connections. Ready connections are handed to `axum::serve` through a custom `axum::serve::Listener` fed by a channel.
 
 ## Runtime
 
 - `LISTEN_ADDR`, default `[::]:8080` (one dual-stack socket).
-- Graceful shutdown on SIGTERM/SIGINT.
+- Every connection, trusted or not, is closed after 30 s without receiving data (idle-read timeout; covers half-sent requests and idle keep-alive).
+- Graceful shutdown on SIGTERM/SIGINT, capped at 10 s; then the process exits 0 after printing `shutdown: drain timed out` to stderr.
 - No request logging (client IPs are personal data). One startup line: listen address and the resolved trust list summary.
 
 ## Tech Stack

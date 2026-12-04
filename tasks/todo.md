@@ -12,7 +12,7 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
   - Files: `Cargo.toml`, `.gitignore`, `src/main.rs`, `src/lib.rs`, `tests/http.rs`, `.github/workflows/ci.yml`
   - Size: M · Depends on: none
 
-- [ ] **Task 2: Rebuild history, create repo, first push** *(owner confirms the exact commands)*
+- [x] **Task 2: Rebuild history, create repo, first push** — done 2026-12-04, root 8787ca1 (GitHub, verified), 4b2f4d8, branch `master`, CI green *(owner confirms the exact commands)*
   - Description: Replace unpushed commit 33643c1 with `Initial commit` (.gitignore, MIT LICENSE, 3-line README) + `feat: init ip service` (everything else, Cargo `license = "MIT"`); then `gh repo create cheebun/ip --public --source . --remote origin --push`.
   - Acceptance: `rust` CI job green on `master`.
   - Verify: `gh run watch`

@@ -1,0 +1,8 @@
+target
+.git
+.github
+tasks
+docs
+tests
+scripts
+*.md

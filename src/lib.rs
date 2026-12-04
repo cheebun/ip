@@ -1,4 +1,5 @@
 mod cloudflare;
+pub mod proxy_protocol;
 pub mod trust;
 
 use std::net::SocketAddr;

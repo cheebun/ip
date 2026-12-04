@@ -1,0 +1,339 @@
+//! PROXY protocol v1/v2 header parsing (pure, no I/O).
+//! Byte layouts follow https://www.haproxy.org/download/3.0/doc/proxy-protocol.txt
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Parsed {
+    /// Buffer cannot be a PROXY header; serve as plain HTTP.
+    NotProxy,
+    /// Prefix matches so far; need more bytes.
+    Incomplete,
+    /// `len` bytes form the header; `source` is None for LOCAL / UNKNOWN / AF_UNSPEC / AF_UNIX.
+    Header { len: usize, source: Option<IpAddr> },
+    /// Looks like PROXY but malformed or over the size limit; close the connection.
+    Invalid,
+}
+
+pub const MAX_V1: usize = 107;
+pub const MAX_V2: usize = 4096;
+
+const V1_PREFIX: &[u8] = b"PROXY ";
+const V2_SIG: &[u8] = b"\r\n\r\n\0\r\nQUIT\n";
+
+pub fn parse(buf: &[u8]) -> Parsed {
+    if buf.starts_with(V1_PREFIX) {
+        parse_v1(buf)
+    } else if buf.starts_with(V2_SIG) {
+        parse_v2(buf)
+    } else if V1_PREFIX.starts_with(buf) || V2_SIG.starts_with(buf) {
+        Parsed::Incomplete
+    } else {
+        Parsed::NotProxy
+    }
+}
+
+fn parse_v1(buf: &[u8]) -> Parsed {
+    let window = &buf[..buf.len().min(MAX_V1)];
+    let Some(end) = window.windows(2).position(|w| w == b"\r\n") else {
+        return if buf.len() < MAX_V1 {
+            Parsed::Incomplete
+        } else {
+            Parsed::Invalid
+        };
+    };
+    match v1_source(&buf[V1_PREFIX.len()..end]) {
+        Some(source) => Parsed::Header {
+            len: end + 2,
+            source,
+        },
+        None => Parsed::Invalid,
+    }
+}
+
+/// `None` = malformed; `Some(None)` = UNKNOWN.
+fn v1_source(line: &[u8]) -> Option<Option<IpAddr>> {
+    // Spec: for UNKNOWN the receiver ignores everything up to CRLF.
+    if line == b"UNKNOWN" || line.starts_with(b"UNKNOWN ") {
+        return Some(None);
+    }
+    let fields: Vec<&str> = std::str::from_utf8(line).ok()?.split(' ').collect();
+    let [proto, src, dst, sport, dport] = fields[..] else {
+        return None;
+    };
+    let src = match proto {
+        "TCP4" => {
+            dst.parse::<Ipv4Addr>().ok()?;
+            IpAddr::V4(src.parse().ok()?)
+        }
+        "TCP6" => {
+            dst.parse::<Ipv6Addr>().ok()?;
+            IpAddr::V6(src.parse().ok()?)
+        }
+        _ => return None,
+    };
+    v1_port(sport)?;
+    v1_port(dport)?;
+    Some(Some(src))
+}
+
+/// Plain decimal, no sign, no leading zeros (spec forbids them).
+fn v1_port(s: &str) -> Option<u16> {
+    let plain = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !plain || (s.len() > 1 && s.starts_with('0')) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+fn parse_v2(buf: &[u8]) -> Parsed {
+    let Some(&[ver_cmd, fam, l0, l1]) = buf.get(12..16) else {
+        return Parsed::Incomplete;
+    };
+    let addr_len = usize::from(u16::from_be_bytes([l0, l1]));
+    let len = 16 + addr_len;
+    let (version, command) = (ver_cmd >> 4, ver_cmd & 0x0F);
+    let (family, transport) = (fam >> 4, fam & 0x0F);
+    if version != 2 || command > 1 || len > MAX_V2 {
+        return Parsed::Invalid;
+    }
+    // Families: 0 UNSPEC, 1 INET, 2 INET6, 3 UNIX. Transports: 0 UNSPEC, 1 STREAM, 2 DGRAM.
+    if family > 3 || transport > 2 || (transport == 0 && family != 0) {
+        return Parsed::Invalid;
+    }
+    let is_proxy = command == 1;
+    if is_proxy && ((family == 1 && addr_len < 12) || (family == 2 && addr_len < 36)) {
+        return Parsed::Invalid;
+    }
+    let Some(addrs) = buf.get(16..len) else {
+        return Parsed::Incomplete;
+    };
+    let source = match (is_proxy, family) {
+        (true, 1) => addrs.first_chunk::<4>().map(|a| IpAddr::from(*a)),
+        (true, 2) => addrs.first_chunk::<16>().map(|a| IpAddr::from(*a)),
+        _ => None, // LOCAL, AF_UNSPEC, AF_UNIX: use the real peer
+    };
+    Parsed::Header { len, source }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Parsed::*;
+
+    const SIG: &[u8] = b"\r\n\r\n\0\r\nQUIT\n";
+
+    fn v2(ver_cmd: u8, fam: u8, body: &[u8]) -> Vec<u8> {
+        let mut b = SIG.to_vec();
+        b.extend([ver_cmd, fam]);
+        b.extend((body.len() as u16).to_be_bytes());
+        b.extend(body);
+        b
+    }
+
+    fn inet_body() -> Vec<u8> {
+        [[1, 2, 3, 4], [5, 6, 7, 8]]
+            .concat()
+            .into_iter()
+            .chain(1234u16.to_be_bytes())
+            .chain(80u16.to_be_bytes())
+            .collect()
+    }
+
+    fn inet6_body() -> Vec<u8> {
+        let src: std::net::Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let dst: std::net::Ipv6Addr = "2001:db8::2".parse().unwrap();
+        [&src.octets()[..], &dst.octets(), &[0, 1, 0, 2]].concat()
+    }
+
+    fn header(len: usize, ip: &str) -> Parsed {
+        Header {
+            len,
+            source: Some(ip.parse().unwrap()),
+        }
+    }
+
+    #[test]
+    fn v1_tcp4_leaves_trailing_bytes() {
+        let line = b"PROXY TCP4 1.2.3.4 5.6.7.8 1 65535\r\n";
+        let buf = [&line[..], b"GET / HTTP/1.1\r\n"].concat();
+        assert_eq!(parse(&buf), header(line.len(), "1.2.3.4"));
+    }
+
+    #[test]
+    fn v1_tcp6() {
+        let line = b"PROXY TCP6 2001:db8::1 ::1 0 443\r\n";
+        assert_eq!(parse(line), header(line.len(), "2001:db8::1"));
+    }
+
+    #[test]
+    fn v1_tcp6_mapped_returned_as_is() {
+        let line = b"PROXY TCP6 ::ffff:1.2.3.4 ::1 1 2\r\n";
+        assert_eq!(parse(line), header(line.len(), "::ffff:1.2.3.4"));
+    }
+
+    #[test]
+    fn v1_unknown() {
+        assert_eq!(
+            parse(b"PROXY UNKNOWN\r\nGET"),
+            Header {
+                len: 15,
+                source: None
+            }
+        );
+        let worst = format!(
+            "PROXY UNKNOWN {0} {0} 65535 65535\r\n",
+            ["ffff"; 8].join(":")
+        );
+        assert_eq!(worst.len(), MAX_V1);
+        assert_eq!(
+            parse(worst.as_bytes()),
+            Header {
+                len: MAX_V1,
+                source: None
+            }
+        );
+    }
+
+    #[test]
+    fn v1_incomplete() {
+        assert_eq!(parse(b"PROXY TCP4 1.2.3.4 5.6"), Incomplete);
+        assert_eq!(parse(b"PROXY TCP4 1.2.3.4 5.6.7.8 1 2\r"), Incomplete);
+    }
+
+    #[test]
+    fn v1_no_crlf_within_limit() {
+        let mut buf = b"PROXY UNKNOWN ".to_vec();
+        buf.resize(MAX_V1, b'a');
+        assert_eq!(parse(&buf), Invalid);
+        // CRLF would end at byte 108: one over the limit.
+        buf.truncate(MAX_V1 - 1);
+        buf.extend(b"\r\n");
+        assert_eq!(parse(&buf), Invalid);
+    }
+
+    #[test]
+    fn v1_malformed() {
+        for line in [
+            &b"PROXY TCP4 ::1 ::1 1 2\r\n"[..],
+            b"PROXY TCP6 1.2.3.4 5.6.7.8 1 2\r\n",
+            b"PROXY TCP4 1.2.3.4 5.6.7.8 1 65536\r\n",
+            b"PROXY TCP4 1.2.3.4 5.6.7.8 01 2\r\n",
+            b"PROXY TCP4 1.2.3.4 5.6.7.8 +1 2\r\n",
+            b"PROXY TCP4 1.2.3.4 5.6.7.8 x 2\r\n",
+            b"PROXY TCP4 1.2.3.4  5.6.7.8 1 2\r\n",
+            b"PROXY TCP4 1.2.3.4 5.6.7.8 1 2 \r\n",
+            b"PROXY TCP4 1.2.3.4 5.6.7.8 1\r\n",
+            b"PROXY TCP4 01.2.3.4 5.6.7.8 1 2\r\n",
+            b"PROXY UDP4 1.2.3.4 5.6.7.8 1 2\r\n",
+            b"PROXY UNKNOWNX\r\n",
+            b"PROXY \r\n",
+        ] {
+            assert_eq!(parse(line), Invalid, "{}", line.escape_ascii());
+        }
+    }
+
+    #[test]
+    fn not_proxy() {
+        assert_eq!(parse(b"GET / HTTP/1.1\r\n"), NotProxy);
+        assert_eq!(parse(b"POST"), NotProxy);
+        assert_eq!(parse(b"PUT"), NotProxy);
+        assert_eq!(parse(b"PU"), NotProxy);
+        assert_eq!(parse(b"PROXYX"), NotProxy);
+        assert_eq!(parse(b"\r\n\r\nGET"), NotProxy);
+    }
+
+    #[test]
+    fn prefixes_incomplete() {
+        assert_eq!(parse(b""), Incomplete);
+        assert_eq!(parse(b"PRO"), Incomplete);
+        assert_eq!(parse(b"PROXY"), Incomplete);
+        assert_eq!(parse(b"PROXY "), Incomplete);
+        assert_eq!(parse(&SIG[..5]), Incomplete);
+        assert_eq!(parse(SIG), Incomplete);
+    }
+
+    #[test]
+    fn v2_tcp4_leaves_trailing_bytes() {
+        let hdr = v2(0x21, 0x11, &inet_body());
+        let buf = [&hdr[..], b"GET / HTTP/1.1\r\n"].concat();
+        assert_eq!(parse(&buf), header(28, "1.2.3.4"));
+    }
+
+    #[test]
+    fn v2_udp6() {
+        assert_eq!(
+            parse(&v2(0x21, 0x22, &inet6_body())),
+            header(52, "2001:db8::1")
+        );
+    }
+
+    #[test]
+    fn v2_tlvs_counted_in_len() {
+        let mut body = inet6_body();
+        body.extend([0x04, 0x00, 0x03, b'a', b'b', b'c']); // PP2_TYPE_NOOP
+        let hdr = v2(0x21, 0x21, &body);
+        let buf = [&hdr[..], b"GET"].concat();
+        assert_eq!(parse(&buf), header(16 + 36 + 6, "2001:db8::1"));
+    }
+
+    #[test]
+    fn v2_no_source() {
+        for (ver_cmd, fam, body) in [
+            (0x20, 0x00, vec![]),       // LOCAL, as HAProxy health checks send it
+            (0x20, 0x11, inet_body()),  // LOCAL ignores addresses
+            (0x20, 0x11, vec![]),       // LOCAL with no address block
+            (0x21, 0x00, vec![]),       // PROXY + AF_UNSPEC
+            (0x21, 0x00, vec![9; 5]),   // AF_UNSPEC with ignored bytes
+            (0x21, 0x31, vec![0; 216]), // AF_UNIX
+        ] {
+            let buf = v2(ver_cmd, fam, &body);
+            assert_eq!(
+                parse(&buf),
+                Header {
+                    len: buf.len(),
+                    source: None
+                },
+                "{ver_cmd:#x} {fam:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn v2_truncated() {
+        let hdr = v2(0x21, 0x11, &inet_body());
+        for n in 1..hdr.len() {
+            assert_eq!(parse(&hdr[..n]), Incomplete, "n={n}");
+        }
+    }
+
+    #[test]
+    fn v2_too_long() {
+        let max = v2(0x21, 0x11, &vec![0; MAX_V2 - 16]);
+        assert_eq!(parse(&max), header(MAX_V2, "0.0.0.0"));
+        // Rejected from the 16-byte fixed header alone, without waiting for the body.
+        let over = v2(0x21, 0x11, &vec![0; MAX_V2 - 15]);
+        assert_eq!(parse(&over[..16]), Invalid);
+        assert_eq!(parse(&over), Invalid);
+    }
+
+    #[test]
+    fn v2_malformed() {
+        for (ver_cmd, fam, body) in [
+            (0x11, 0x11, inet_body()), // version 1
+            (0x31, 0x11, inet_body()), // version 3
+            (0x22, 0x11, inet_body()), // command 2
+            (0x21, 0x11, vec![0; 11]), // INET too short
+            (0x21, 0x21, vec![0; 35]), // INET6 too short
+            (0x21, 0x41, inet_body()), // unknown family
+            (0x21, 0x13, inet_body()), // unknown transport
+            (0x21, 0x10, inet_body()), // UNSPEC transport with INET
+        ] {
+            assert_eq!(
+                parse(&v2(ver_cmd, fam, &body)),
+                Invalid,
+                "{ver_cmd:#x} {fam:#x}"
+            );
+        }
+    }
+}

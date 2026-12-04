@@ -1,7 +1,7 @@
 use std::{env, net::SocketAddr, process::ExitCode, sync::Arc, time::Duration};
 
 use ip::{client_ip::Conn, proxy_protocol::ProxyListener, trust::Trust};
-use tokio::{net::TcpListener, signal};
+use tokio::{net::TcpListener, signal, sync::Notify, time::sleep};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -45,12 +45,21 @@ async fn main() -> ExitCode {
     println!("listening on {addr}, trusting {}", trust.summary());
 
     let app = ip::router(trust).into_make_service_with_connect_info::<Conn>();
-    if let Err(e) = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
-        .await
-    {
-        eprintln!("server error: {e}");
-        return ExitCode::FAILURE;
+    let stop = Arc::new(Notify::new());
+    let drain = stop.clone();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        drain.notified().await;
+    });
+    tokio::select! {
+        r = server.into_future() => if let Err(e) = r {
+            eprintln!("server error: {e}");
+            return ExitCode::FAILURE;
+        },
+        () = async {
+            shutdown().await;
+            stop.notify_one(); // stores a permit, so it is not lost if not yet awaited
+            sleep(Duration::from_secs(10)).await;
+        } => eprintln!("shutdown: drain timed out"),
     }
     ExitCode::SUCCESS
 }

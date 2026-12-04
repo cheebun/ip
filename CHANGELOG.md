@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/cheebun/ip/compare/v0.1.0...v0.1.1) - 2026-12-04
+
+### Other
+
+- mark all v1 tasks done
+
 ## [0.1.0](https://github.com/cheebun/ip/releases/tag/v0.1.0) - 2026-12-04
 
 ### Added

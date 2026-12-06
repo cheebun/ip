@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    branches-ignore: [gh-pages]
   pull_request:
 
 permissions:
@@ -54,3 +55,98 @@ jobs:
       - run: scripts/smoke.sh ip:ci "$PLATFORM"
         env:
           PLATFORM: ${{ matrix.platform }}
+
+  chart:
+    needs: rust
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - name: Lint
+        run: |
+          helm lint charts/ip
+          helm lint --strict charts/ip
+      - name: Render and assert
+        run: |
+          set -euo pipefail
+          t() { helm template ip charts/ip "$@"; }
+          has() { grep -qF -- "$1" <<<"$out" || { echo "missing '$1' in: $out" >&2; exit 1; }; }
+          hasnt() { ! grep -qF -- "$1" <<<"$out" || { echo "unexpected '$1' in: $out" >&2; exit 1; }; }
+
+          out=$(t)
+          has 'kind: Deployment'
+          has 'ipFamilyPolicy: PreferDualStack'
+          has 'image: ghcr.io/cheebun/ip:'
+          hasnt 'externalTrafficPolicy'
+          hasnt 'TRUSTED_PROXIES'
+          hasnt 'kind: HTTPRoute'
+          hasnt 'kind: Ingress'
+          hasnt 'kind: PodDisruptionBudget'
+
+          out=$(t --set httpRoute.enabled=true --set 'httpRoute.hostnames[0]=ip.example.com' --set 'httpRoute.parentRefs[0].name=gw')
+          has 'kind: HTTPRoute'
+          has 'apiVersion: gateway.networking.k8s.io/v1'
+          has '- ip.example.com'
+          has 'name: gw'
+
+          out=$(t --set ingress.enabled=true --set 'ingress.hosts[0].host=ip.example.com' --set 'ingress.hosts[0].paths[0].path=/' --set 'ingress.hosts[0].paths[0].pathType=Prefix')
+          has 'kind: Ingress'
+          has 'host: "ip.example.com"'
+
+          out=$(t --set podDisruptionBudget.enabled=true)
+          has 'kind: PodDisruptionBudget'
+          has 'minAvailable: 1'
+
+          out=$(t --set service.type=LoadBalancer)
+          has 'type: LoadBalancer'
+          has 'externalTrafficPolicy: Local'
+
+          out=$(t --set trustedProxies="")
+          has 'name: TRUSTED_PROXIES'
+          has 'value: ""'
+
+          digest=sha256:$(printf '%064d' 0)
+          out=$(t --set image.digest="$digest")
+          has "image: ghcr.io/cheebun/ip@$digest"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ip:ci
+          cache-from: type=gha,scope=chart
+          cache-to: type=gha,scope=chart,mode=max
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          node_image: kindest/node:v1.37.0
+          cluster_name: ip-ci
+      - name: Install and probe
+        run: |
+          set -euo pipefail
+          dump() {
+            kubectl get pods -o wide || true
+            kubectl describe pod -l app.kubernetes.io/name=ip || true
+            kubectl logs -l app.kubernetes.io/name=ip --all-containers --tail=100 || true
+          }
+          trap 'dump' ERR
+          kind load docker-image ip:ci --name ip-ci
+          helm install ip charts/ip --set image.repository=ip --set image.tag=ci --wait --timeout 3m
+          kubectl rollout status deploy/ip --timeout 2m
+          kubectl port-forward svc/ip 18080:80 >/dev/null 2>&1 &
+          for _ in $(seq 30); do
+            curl -fsS --max-time 2 http://127.0.0.1:18080/healthz >/dev/null 2>&1 && break
+            sleep 1
+          done
+          health=$(curl -fsS --max-time 5 http://127.0.0.1:18080/healthz)
+          [[ $health == ok ]] || { echo "/healthz body: '$health'" >&2; false; }
+          # port-forward reaches the pod over loopback, a trusted peer with no forwarded headers.
+          ip=$(curl -fsS --max-time 5 http://127.0.0.1:18080/)
+          [[ $ip == 127.0.0.1 ]] || { echo "/ body: '$ip', want 127.0.0.1" >&2; false; }

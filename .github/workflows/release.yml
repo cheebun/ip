@@ -1,7 +1,8 @@
 name: release
 
-# Merging the release PR is the only release gate: release-plz.toml sets
-# release_always = false, so `release` tags only commits that came from a release PR.
+# Merging the release PR is the only release gate: release-please creates a tag and
+# GitHub Release only for a merged PR labelled `autorelease: pending`, never for an
+# ordinary push.
 #
 # The release PR is opened with GITHUB_TOKEN, so ci.yml does not run on it and it shows
 # no checks. Accepted: the `test` job below re-runs fmt/clippy/test on the tagged commit
@@ -17,70 +18,47 @@ env:
   IMAGE: ghcr.io/cheebun/ip
 
 jobs:
-  release:
+  # Opens/updates the release PR and, for a merged one, tags vX.Y.Z and creates the release.
+  release-please:
     if: github.repository == 'cheebun/ip'
     runs-on: ubuntu-latest
     # No concurrency group here: a pending run would be cancelled by a newer push and the
-    # release of a merged release PR silently skipped (see release-plz quickstart docs).
+    # release of a merged release PR silently skipped.
     permissions:
-      contents: write # create tag and GitHub Release
-      pull-requests: read # find the release PR associated with the pushed commit
-    outputs:
-      released: ${{ steps.release-plz.outputs.releases_created }}
-      version: ${{ fromJSON(steps.release-plz.outputs.releases)[0].version }}
-      tag: ${{ fromJSON(steps.release-plz.outputs.releases)[0].tag }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: release-plz
-        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
-        with:
-          command: release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # The version becomes an image tag; refuse anything but one plain X.Y.Z release.
-      - if: steps.release-plz.outputs.releases_created == 'true'
-        env:
-          RELEASES: ${{ steps.release-plz.outputs.releases }}
-        run: jq -e 'length == 1 and (.[0].version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and .[0].tag == "v" + .[0].version' <<<"$RELEASES"
-
-  # Runs after `release` so it sees the new tag; in parallel it could reopen a PR for the
-  # version being released.
-  release-pr:
-    needs: release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write # push the release branch
+      contents: write # create tag and GitHub Release, push the release branch
+      issues: write # labels on the release PR
       pull-requests: write # open/update the release PR
-    concurrency:
-      group: release-pr-${{ github.ref }}
-      cancel-in-progress: false
+    outputs:
+      released: ${{ steps.release-please.outputs.release_created == 'true' }}
+      version: ${{ steps.release-please.outputs.version }}
+      tag: ${{ steps.release-please.outputs.tag_name }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
-        with:
-          command: release-pr
+      - id: release-please
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      # The version becomes an image and chart tag; refuse anything but one plain X.Y.Z release.
+      - if: steps.release-please.outputs.release_created == 'true'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.release-please.outputs.version }}
+          TAG: ${{ steps.release-please.outputs.tag_name }}
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $TAG == "v$VERSION" ]] || {
+            echo "unexpected release: version=$VERSION tag=$TAG" >&2
+            exit 1
+          }
 
   test:
-    needs: release
-    if: needs.release.outputs.released == 'true'
+    needs: release-please
+    if: needs.release-please.outputs.released == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
       revision: ${{ steps.rev.outputs.revision }}
     steps:
-      # release-plz may tag the last release-PR commit rather than the push head; build the tag.
+      # The tag points at the merged release-PR commit, which may not be the push head; build the tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.release.outputs.tag }}
+          ref: ${{ needs.release-please.outputs.tag }}
           persist-credentials: false
       - id: rev
         run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -89,7 +67,7 @@ jobs:
       - run: cargo test
 
   image:
-    needs: [release, test]
+    needs: [release-please, test]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -107,7 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.release.outputs.tag }}
+          ref: ${{ needs.release-please.outputs.tag }}
           persist-credentials: false
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -131,7 +109,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/cheebun/ip
             org.opencontainers.image.licenses=MIT
-            org.opencontainers.image.version=${{ needs.release.outputs.version }}
+            org.opencontainers.image.version=${{ needs.release-please.outputs.version }}
             org.opencontainers.image.revision=${{ needs.test.outputs.revision }}
           # Read-only reuse of the cache ci.yml fills on master.
           cache-from: type=gha,scope=${{ steps.scope.outputs.scope }}
@@ -150,10 +128,12 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [release, test, image]
+    needs: [release-please, test, image]
     runs-on: ubuntu-latest
     permissions:
       packages: write # create the tagged manifest list
+    outputs:
+      digest: ${{ steps.manifest.outputs.digest }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -167,9 +147,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       # Tags are created only now, after every platform passed smoke.sh. Never `latest`.
-      - working-directory: ${{ runner.temp }}/digests
+      - id: manifest
+        working-directory: ${{ runner.temp }}/digests
         env:
-          VERSION: ${{ needs.release.outputs.version }}
+          VERSION: ${{ needs.release-please.outputs.version }}
           REVISION: ${{ needs.test.outputs.revision }}
         run: |
           set -euo pipefail
@@ -183,6 +164,8 @@ jobs:
             --annotation "index:org.opencontainers.image.revision=$REVISION" \
             "${digests[@]/#/$IMAGE@sha256:}"
           digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "bad manifest list digest: $digest" >&2; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           {
             echo "### $IMAGE $VERSION"
             echo

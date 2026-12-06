@@ -172,3 +172,101 @@ jobs:
             echo "- tags: \`$VERSION\`, \`sha-${REVISION::7}\`"
             echo "- manifest list: \`$IMAGE@$digest\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Every step is safe to re-run: helm push overwrites the tag, upload uses --clobber,
+  # and the index merge keeps the newly generated entry.
+  chart:
+    needs: [release-please, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # upload the release asset, push gh-pages
+      packages: write # push the chart to ghcr
+    env:
+      VERSION: ${{ needs.release-please.outputs.version }}
+      TAG: ${{ needs.release-please.outputs.tag }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+      PKG: dist/ip-${{ needs.release-please.outputs.version }}.tgz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag }}
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      # Pin the chart to the manifest list that just passed smoke.sh on every platform.
+      - name: Pin image digest
+        run: |
+          set -euo pipefail
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "bad image digest: $DIGEST" >&2; exit 1; }
+          n=$(grep -c '^  digest: ""$' charts/ip/values.yaml || true)
+          [[ $n -eq 1 ]] || { echo "want 1 empty image.digest line, got $n" >&2; exit 1; }
+          sed -i "s/^  digest: \"\"\$/  digest: \"$DIGEST\"/" charts/ip/values.yaml
+          n=$(grep -cx "  digest: \"$DIGEST\"" charts/ip/values.yaml || true)
+          [[ $n -eq 1 ]] || { echo "digest not written" >&2; exit 1; }
+      - name: Lint and package
+        run: |
+          set -euo pipefail
+          helm lint charts/ip
+          chart=$(helm show chart charts/ip)
+          if ! { grep -Fqx "version: $VERSION" <<<"$chart" &&
+            grep -Fqx -e "appVersion: $VERSION" -e "appVersion: \"$VERSION\"" <<<"$chart"; }; then
+            printf 'Chart.yaml does not match release %s:\n%s\n' "$VERSION" "$chart" >&2
+            exit 1
+          fi
+          helm package charts/ip -d dist
+          test -f "$PKG"
+      - id: oci
+        name: Push to ghcr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          out=$(helm push "$PKG" oci://ghcr.io/cheebun/charts 2>&1)
+          echo "$out"
+          digest=$(sed -n 's/^Digest: *//p' <<<"$out")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no chart digest in helm push output" >&2; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Upload to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" "$PKG" --repo cheebun/ip --clobber
+      # The only checkout that keeps credentials: it pushes index.yaml.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          path: gh-pages
+      - name: Update the Helm repo index
+        run: |
+          set -euo pipefail
+          git -C gh-pages config user.name 'github-actions[bot]'
+          git -C gh-pages config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Another release may push gh-pages first; regenerate from its tip and retry.
+          for attempt in 1 2 3; do
+            if [[ $attempt -gt 1 ]]; then
+              git -C gh-pages fetch origin gh-pages
+              git -C gh-pages reset --hard FETCH_HEAD
+            fi
+            rm -f dist/index.yaml
+            helm repo index dist --url "https://github.com/cheebun/ip/releases/download/$TAG" --merge gh-pages/index.yaml
+            cp dist/index.yaml gh-pages/index.yaml
+            git -C gh-pages add index.yaml
+            git -C gh-pages commit -q -m "chore: index ip $VERSION"
+            if git -C gh-pages push origin HEAD:gh-pages; then exit 0; fi
+          done
+          echo "gh-pages push failed 3 times" >&2
+          exit 1
+      - name: Summary
+        env:
+          CHART_DIGEST: ${{ steps.oci.outputs.digest }}
+        run: |
+          {
+            echo "### Helm chart ip $VERSION"
+            echo
+            echo "- OCI: \`helm install ip oci://ghcr.io/cheebun/charts/ip --version $VERSION\`"
+            echo "- chart digest: \`$CHART_DIGEST\`"
+            echo "- repo: \`helm repo add ip https://cheebun.github.io/ip\`"
+            echo "- image: \`$IMAGE@$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"

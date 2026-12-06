@@ -34,6 +34,49 @@ cargo build --release
 
 On startup it prints one line, e.g. `listening on [::]:8080, trusting 21 v4 + 10 v6 networks`.
 
+## Install with Helm
+
+The chart `ip` is released together with the image and shares its version. Install it from the OCI registry:
+
+```sh
+helm install ip oci://ghcr.io/cheebun/charts/ip --version <version>
+```
+
+or from the classic Helm repository:
+
+```sh
+helm repo add cheebun https://cheebun.github.io/ip
+helm install ip cheebun/ip --version <version>
+```
+
+Key values:
+
+| Value | Default | Meaning |
+|---|---|---|
+| `replicaCount` | `2` | Number of pods. |
+| `image.repository` / `image.tag` / `image.digest` | `ghcr.io/cheebun/ip` / `appVersion` / pinned at release | The digest is written at release, so `helm install` runs the image that was tested with the chart. |
+| `trustedProxies` | unset | Sets `TRUSTED_PROXIES`. Unset: the binary default `private,cloudflare`. `""`: trust nothing. |
+| `service.type` | `ClusterIP` | `LoadBalancer` and `NodePort` get `externalTrafficPolicy: Local` to keep the client address. |
+| `httpRoute.enabled` / `parentRefs` / `hostnames` | off | Gateway API `HTTPRoute` (`gateway.networking.k8s.io/v1`, Standard fields only; needs Gateway API v1.0 or newer). |
+| `ingress.enabled` / `className` / `hosts` / `tls` | off | `networking.k8s.io/v1` Ingress. |
+| `podDisruptionBudget.enabled` | off | PodDisruptionBudget with `minAvailable: 1`. |
+| `resources`, `nodeSelector`, `tolerations`, `affinity` | | Usual pod scheduling and sizing. |
+
+Example values for a Cilium Gateway (`helm install ip oci://ghcr.io/cheebun/charts/ip --version <version> -f values.yaml`):
+
+```yaml
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: edge-gw
+      namespace: edge
+  hostnames:
+    - ip.example.com
+trustedProxies: "private,cloudflare,2001:db8:100::/56"   # add your node/pod CIDRs if they are public
+```
+
+The Gateway's Envoy reaches the pod from node or pod addresses; if those are public (e.g. public IPv6), add them to `trustedProxies`, otherwise the Envoy address is returned.
+
 ## Endpoints
 
 | Request | Response |
@@ -216,7 +259,7 @@ Pingora's address must be in `TRUSTED_PROXIES`.
 
 - **Docker port publishing can hide the client.** With `-p`, the service may see a bridge or VM gateway address instead of the client (docker-proxy, IPv6 without ip6tables, Docker Desktop on macOS). No software can recover the client from that. Worse, gateway addresses are usually private and therefore trusted by default, so a direct client could then set its own `X-Forwarded-For`. For direct exposure use `--network host` or the bare binary.
 - **Default Cloudflare trust:** anyone who can send from Cloudflare addresses (Workers `fetch`/`connect()`, WARP egress) can set `X-Forwarded-For`, `CF-Connecting-IP` or a PROXY header and get any address back. Only that caller's own response is affected, but if the service is not behind Cloudflare, set `TRUSTED_PROXIES=private` (or your exact proxy CIDRs).
-- **Kubernetes:** if pod or node addresses are not covered by `private` (e.g. public IPv6 pod CIDRs), add them to `TRUSTED_PROXIES`, otherwise the ingress or node address is returned. Exposing the pod without an ingress through a Service that SNATs (`externalTrafficPolicy: Cluster`) has the same problem as Docker port publishing.
+- **Kubernetes:** if pod or node addresses are not covered by `private` (e.g. public IPv6 pod CIDRs), add them to `TRUSTED_PROXIES`, otherwise the ingress or node address is returned. Exposing the pod without an ingress through a Service that SNATs (`externalTrafficPolicy: Cluster`) has the same problem as Docker port publishing; the [Helm chart](#install-with-helm) sets `externalTrafficPolicy: Local` when `service.type=LoadBalancer` (or `NodePort`).
 - **Connection time limits:** a trusted peer must send its first bytes within 5 s of connecting (the service waits for a possible PROXY header), so proxies that pre-open upstream connections and leave them idle will see them closed. Any connection, trusted or not, is closed after 30 s without receiving data, including idle keep-alive connections. On SIGTERM/SIGINT, in-flight requests get at most 10 s to finish.
 - **Testing with `nc` on macOS:** it half-closes the connection when stdin ends, and the response is lost. Keep it open:
 
@@ -236,9 +279,9 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs these, then builds the image for all six platforms and smoke-tests each one under QEMU with `scripts/smoke.sh`.
+CI runs these, then builds the image for all six platforms and smoke-tests each one under QEMU with `scripts/smoke.sh`. It also lints the chart, renders it with each option turned on, and installs it in a kind cluster.
 
-Releases use [release-plz](https://release-plz.dev/): commits follow [Conventional Commits](https://www.conventionalcommits.org/), release-plz keeps a release PR open with the version bump and changelog, and merging it tags `vX.Y.Z` and publishes `ghcr.io/cheebun/ip:X.Y.Z`.
+Releases use [release-please](https://github.com/googleapis/release-please): commits follow [Conventional Commits](https://www.conventionalcommits.org/), and one release PR bumps `Cargo.toml`, `Cargo.lock`, `CHANGELOG.md` and the chart's `version`/`appVersion`. Merging it tags `vX.Y.Z` and publishes `ghcr.io/cheebun/ip:X.Y.Z` and the chart (OCI and GitHub Pages). Only `feat`, `fix` and breaking commits open a release PR.
 
 ## License
 

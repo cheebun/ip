@@ -26,7 +26,7 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
   - Size: M · Depends on: 2
 
 ### Checkpoint A
-- [ ] Skeleton builds and passes smoke on all 6 platforms on Actions; owner informed of any platform caveat
+- [x] Skeleton builds and passes smoke on all 6 platforms on Actions; owner informed of any platform caveat
 
 ## Phase 2: Client IP resolution (pushes keep CI running all 6 platforms)
 
@@ -88,3 +88,38 @@ All image builds and smoke tests run on GitHub Actions; locally only `cargo fmt/
 
 ### Checkpoint: Complete
 - [x] All SPEC Success Criteria met
+
+---
+
+# Tasks: v0.2 Helm chart
+
+Spec: [SPEC-helm-chart.md](../SPEC-helm-chart.md). Plan: [plan.md](plan.md) "v0.2". H1–H3 run in parallel worktrees; nothing is pushed before H4.
+
+- [x] **H1: Chart + CI chart job** — done 2026-12-06
+  - Description: `charts/ip/` (Chart.yaml with `# x-release-please-version` on `version`/`appVersion` = 0.1.0, values.yaml, templates for Deployment, Service, HTTPRoute, Ingress, PDB, helpers, NOTES.txt, .helmignore). `ci.yml`: `branches-ignore: [gh-pages]`; job `chart`: helm lint, `helm template` per toggle with field asserts, kind install of the CI image, `/healthz` + `/` via port-forward. Actions pinned by SHA.
+  - Acceptance: lint + all template variants pass locally (if helm is installable) and in CI; kind install green.
+  - Files: `charts/ip/**`, `.github/workflows/ci.yml`
+  - Size: M · Depends on: none
+
+- [x] **H2: Release pipeline (release-please + chart publish)** — done 2026-12-06
+  - Description: `release-please-config.json`, `.release-please-manifest.json` (`{".": "0.1.0"}`), delete `release-plz.toml`, drop `## [Unreleased]` from CHANGELOG.md, `release.yml`: release-please job → test → image → publish (index digest as output) → chart (digest into values, version check, `helm push` OCI, `gh release upload`, `helm repo index --merge` on gh-pages).
+  - Acceptance: actionlint clean; no `latest`; no release-plz left.
+  - Files: `release-please-config.json`, `.release-please-manifest.json`, `release-plz.toml`, `CHANGELOG.md`, `.github/workflows/release.yml`
+  - Size: M · Depends on: none (chart path agreed with H1)
+
+- [x] **H3: README "Install with Helm"** — done 2026-12-06
+  - Description: both install commands, key values, Cilium Gateway HTTPRoute example, `trustedProxies` note; development section mentions release-please instead of release-plz.
+  - Files: `README.md`
+  - Size: S · Depends on: none
+
+- [ ] **H4: Close PR #2, merge H1–H3, push** *(owner confirms closing PR #2)*
+  - Acceptance: CI green incl. `chart`; release-please opens a 0.2.0 PR bumping Cargo.toml, Cargo.lock, CHANGELOG.md, Chart.yaml (both fields); no tag created.
+  - Depends on: H1, H2, H3
+
+- [ ] **H5: gh-pages branch + enable Pages** *(owner confirms)*
+  - Acceptance: `https://cheebun.github.io/ip/index.yaml` serves an empty index; no CI run on `gh-pages`.
+  - Depends on: H4
+
+- [ ] **H6: Release v0.2.0** *(owner merges or authorises the merge)*
+  - Acceptance: SPEC-helm-chart Success Criteria 3–4: image + chart from both sources, anonymous `helm pull` works, rendered image pinned to the 0.2.0 digest.
+  - Depends on: H5

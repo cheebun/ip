@@ -43,3 +43,32 @@ Parallel-safe: 3 ∥ 4 ∥ 6 (disjoint files).
 ## Open Questions
 
 None. (Spec questions resolved 2026-12-04.)
+
+---
+
+# Implementation Plan: v0.2 Helm chart (delta)
+
+Source spec: [SPEC-helm-chart.md](../SPEC-helm-chart.md) (approved 2026-12-06). Tasks: [todo.md](todo.md) "v0.2".
+
+## Decisions
+
+- **Chart, pipeline and README are built in parallel worktrees, pushed together.** The chart is a `feat` commit; pushing it while release-plz is still active would only grow PR #2. release-please needs `charts/ip/Chart.yaml` to exist for its extra-file. So H1–H3 merge locally and land in one push, right after PR #2 is closed.
+- **One agent owns `release.yml`** (release-please switch + chart publish), avoiding two writers on one file.
+- **`ci.yml` gets `branches-ignore: [gh-pages]`** in H1, so the `gh-pages` branch never runs Rust/image CI; `gh-pages` is created only after that lands.
+
+## Dependency Graph
+
+```
+H1 chart + ci.yml ──┐
+H2 release pipeline ├── H4 close PR #2 → merge + push ── H5 gh-pages + Pages ── H6 release v0.2.0
+H3 README Helm ─────┘
+```
+
+## Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| release-please mis-reads existing tag/CHANGELOG | Med | Remove `## [Unreleased]`; check the opened PR bumps exactly 5 files to 0.2.0 before merging |
+| Chart publish only testable on a real release | Med | CI runs lint/template/kind install; publish steps reviewed with actionlint; v0.2.0 run watched |
+| `ghcr.io/cheebun/charts/ip` created private | Low | Owner flips once |
+| kind on GitHub runners flaky | Low | One retry; timeouts on rollout |

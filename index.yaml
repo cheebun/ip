@@ -1,2 +1,19 @@
 apiVersion: v1
-entries: {}
+entries:
+  ip:
+  - annotations:
+      licenses: MIT
+    apiVersion: v2
+    appVersion: 0.2.0
+    created: "2026-12-06T10:01:08.626358368Z"
+    description: Returns the caller's public IP address as plain text.
+    digest: 510c8dded874f0d9aafe91f1c02aba72d063e316ab976b5e97cab167838fde49
+    home: https://github.com/cheebun/ip
+    name: ip
+    sources:
+    - https://github.com/cheebun/ip
+    type: application
+    urls:
+    - https://github.com/cheebun/ip/releases/download/v0.2.0/ip-0.2.0.tgz
+    version: 0.2.0
+generated: "2026-12-06T10:01:08.625946922Z"

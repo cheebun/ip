@@ -112,14 +112,14 @@ Spec: [SPEC-helm-chart.md](../SPEC-helm-chart.md). Plan: [plan.md](plan.md) "v0.
   - Files: `README.md`
   - Size: S · Depends on: none
 
-- [ ] **H4: Close PR #2, merge H1–H3, push** *(owner confirms closing PR #2)*
+- [x] **H4: Close PR #2, merge H1–H3, push** — done 2026-12-06 (5b5276f, release PR #3)
   - Acceptance: CI green incl. `chart`; release-please opens a 0.2.0 PR bumping Cargo.toml, Cargo.lock, CHANGELOG.md, Chart.yaml (both fields); no tag created.
   - Depends on: H1, H2, H3
 
-- [ ] **H5: gh-pages branch + enable Pages** *(owner confirms)*
+- [x] **H5: gh-pages branch + enable Pages** — done 2026-12-06 (gh-pages dd9b18a)
   - Acceptance: `https://cheebun.github.io/ip/index.yaml` serves an empty index; no CI run on `gh-pages`.
   - Depends on: H4
 
-- [ ] **H6: Release v0.2.0** *(owner merges or authorises the merge)*
+- [x] **H6: Release v0.2.0** — done 2026-12-06 (d02c9c2; image `sha256:1e3050424c1d0b609ab790465cf4c5b200b46a9105edabf55af4e770aced5880`, chart OCI `sha256:4c1c452723dd6e441004d5993b2b22709cc1f59e0026e7c8b79025f73bf1e5b6`)
   - Acceptance: SPEC-helm-chart Success Criteria 3–4: image + chart from both sources, anonymous `helm pull` works, rendered image pinned to the 0.2.0 digest.
   - Depends on: H5

@@ -1,6 +1,6 @@
 # Spec Delta: Helm chart, dual-format publishing, release-please
 
-Status: approved 2026-12-06
+Status: implemented 2026-12-06 (v0.2.0)
 Base spec: [SPEC.md](SPEC.md) (V1, shipped as `v0.1.0`). Intent: [docs/intent/ip-service.md](docs/intent/ip-service.md).
 
 ## Objective

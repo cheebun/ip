@@ -2,8 +2,8 @@ apiVersion: v2
 name: ip
 description: Returns the caller's public IP address as plain text.
 type: application
-version: 0.1.0 # x-release-please-version
-appVersion: "0.1.0" # x-release-please-version
+version: 0.2.0 # x-release-please-version
+appVersion: "0.2.0" # x-release-please-version
 home: https://github.com/cheebun/ip
 sources:
   - https://github.com/cheebun/ip

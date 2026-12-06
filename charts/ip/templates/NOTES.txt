@@ -1,0 +1,12 @@
+{{- $name := include "ip.fullname" . }}
+{{- if .Values.httpRoute.enabled }}
+Exposed via HTTPRoute {{ $name }}{{ with .Values.httpRoute.hostnames }} for {{ join ", " . }}{{ end }}.
+{{- else if .Values.ingress.enabled }}
+Exposed via Ingress {{ $name }}.
+{{- else }}
+Try it:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $name }} 8080:{{ .Values.service.port }}
+  curl http://127.0.0.1:8080/
+{{- end }}
+
+If clients show a proxy address instead of their own, add the proxy CIDRs to trustedProxies.

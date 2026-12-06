@@ -1,0 +1,65 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/cheebun/ip
+  # Empty: use the chart appVersion.
+  tag: ""
+  # Set at release to the image index digest; when set it wins over tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+# TRUSTED_PROXIES for the binary (comma-separated CIDRs, IPs, `private`, `cloudflare`).
+# null (unset): binary default `private,cloudflare`. "": trust nothing (always the TCP peer).
+# Behind Cilium Gateway or any proxy with public addresses (e.g. public IPv6
+# node/pod CIDRs), add those CIDRs, e.g. "private,cloudflare,2001:db8:1::/56".
+trustedProxies: null
+
+service:
+  # ClusterIP, NodePort or LoadBalancer.
+  type: ClusterIP
+  port: 80
+  # Empty: `Local` for NodePort/LoadBalancer (keeps the client address), omitted for ClusterIP.
+  externalTrafficPolicy: ""
+
+# Gateway API HTTPRoute (v1 Standard fields only). Example for Cilium Gateway:
+#   enabled: true
+#   parentRefs: [{name: edge-gw, namespace: edge}]
+#   hostnames: [ip.example.com]
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []
+  hostnames: []
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: ip.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: ip-tls
+  #    hosts: [ip.example.com]
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 16Mi
+  limits:
+    memory: 64Mi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
